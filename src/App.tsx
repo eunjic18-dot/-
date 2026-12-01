@@ -79,7 +79,11 @@ import {
   Clock,
   Activity,
   FileText,
-  PieChart
+  PieChart,
+  Globe,
+  Layers,
+  Repeat,
+  Share2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
@@ -571,11 +575,54 @@ export default function App() {
       rarityStats: {
         ssr: { count: 0, reviews: 0, avgRating: 0 },
         sr: { count: 0, reviews: 0, avgRating: 0 }
+      },
+      activeCardsCount: 0,
+      totalCardsCount: 0,
+      cardCoveragePct: 0,
+      reviewsWithCommentsCount: 0,
+      discussionConversionRate: 0,
+      avgLikesPerReview: 0,
+      ipAnalytics: {
+        ipTrackedReviewsCount: 0,
+        uniqueIpCount: 0,
+        multiCardIpCount: 0,
+        multiCardRepeatRate: 0,
+        repeatReviewIpCount: 0,
+        repeatReviewIpRate: 0,
+        avgCardsPerIp: 0,
+        avgReviewsPerIp: 0,
+        maxCardsPerIp: 0,
+        maxReviewsPerIp: 0,
+        totalUniqueActiveIps: 0,
+        multiCardActiveIps: 0,
+        multiCardActiveRate: 0,
+        segments: [
+          { label: '1개 카드 참여', count: 0, pct: 0 },
+          { label: '2~3개 카드 참여', count: 0, pct: 0 },
+          { label: '4~6개 카드 참여', count: 0, pct: 0 },
+          { label: '7개+ 카드 참여', count: 0, pct: 0 }
+        ],
+        topContributors: [] as { ip: string; distinctCardCount: number; totalReviewCount: number; totalCommentCount: number }[]
+      },
+      trafficStats: {
+        hasData: false,
+        trackedDays: 0,
+        totalPageViews: 0,
+        totalVisits: 0,
+        totalUniqueVisitors: 0,
+        medianDailyVisits: 0,
+        peakDailyVisits: 0,
+        peakTrafficDate: '',
+        viralSpikeMultiplier: 0,
+        mobilePct: 0,
+        desktopPct: 0,
+        referrers: [] as { label: string; count: number; pct: number }[]
       }
     }
   });
   const [statsTrendDays, setStatsTrendDays] = useState<7 | 14 | 30>(14);
   const [copiedPortfolioSummary, setCopiedPortfolioSummary] = useState(false);
+  const [maskPortfolioIp, setMaskPortfolioIp] = useState(true);
   const [hoveredTrendDay, setHoveredTrendDay] = useState<{ date: string; displayDate: string; reviews: number; comments: number; total: number } | null>(null);
   const [isStatsLoading, setIsStatsLoading] = useState(false);
   const [bannedIps, setBannedIps] = useState<string[]>([]);
@@ -1336,6 +1383,218 @@ export default function App() {
           })
           .sort((a, b) => b.reviewCount - a.reviewCount);
 
+        // --- CARD COVERAGE & DISCUSSION CONVERSION ---
+        const totalCardsCount = cards.length;
+        const activeCardsCount = cards.filter(card => {
+          const linkedIds = getLinkedCardIds(card.id, cards);
+          return validReviews.some(r => linkedIds.includes(r.cardId));
+        }).length;
+        const cardCoveragePct = totalCardsCount > 0 ? (activeCardsCount / totalCardsCount) * 100 : 0;
+
+        const commentReviewIds = new Set(validComments.map(c => c.reviewId).filter(Boolean));
+        const reviewsWithCommentsCount = validReviews.filter(r => (r.commentCount || 0) > 0 || commentReviewIds.has(r.id)).length;
+        const discussionConversionRate = validReviews.length > 0 ? (reviewsWithCommentsCount / validReviews.length) * 100 : 0;
+        const avgLikesPerReview = validReviews.length > 0 ? totalLikes / validReviews.length : 0;
+
+        // --- IP-BASED CROSS-CARD REPEAT ANALYSIS ---
+        const getCanonicalCardKey = (cardId: string) => {
+          const linked = getLinkedCardIds(cardId, cards).sort();
+          return linked[0] || cardId;
+        };
+
+        const ipReviewsMap = new Map<string, { reviewCount: number; distinctCards: Set<string> }>();
+        const ipTrackedReviews = validReviews.filter(r => typeof r.ip === 'string' && r.ip.trim().length > 0);
+
+        ipTrackedReviews.forEach(r => {
+          const ip = r.ip!.trim();
+          if (!ipReviewsMap.has(ip)) {
+            ipReviewsMap.set(ip, { reviewCount: 0, distinctCards: new Set<string>() });
+          }
+          const entry = ipReviewsMap.get(ip)!;
+          entry.reviewCount++;
+          entry.distinctCards.add(getCanonicalCardKey(r.cardId));
+        });
+
+        const uniqueIpCount = ipReviewsMap.size;
+        let multiCardIpCount = 0;
+        let repeatReviewIpCount = 0;
+        let totalDistinctCardsSum = 0;
+        let maxCardsPerIp = 0;
+        let maxReviewsPerIp = 0;
+        let seg1 = 0, seg23 = 0, seg46 = 0, seg7plus = 0;
+
+        ipReviewsMap.forEach((info) => {
+          const cardCnt = info.distinctCards.size;
+          totalDistinctCardsSum += cardCnt;
+          if (cardCnt >= 2) multiCardIpCount++;
+          if (info.reviewCount >= 2) repeatReviewIpCount++;
+          if (cardCnt > maxCardsPerIp) maxCardsPerIp = cardCnt;
+          if (info.reviewCount > maxReviewsPerIp) maxReviewsPerIp = info.reviewCount;
+
+          if (cardCnt === 1) seg1++;
+          else if (cardCnt <= 3) seg23++;
+          else if (cardCnt <= 6) seg46++;
+          else seg7plus++;
+        });
+
+        const multiCardRepeatRate = uniqueIpCount > 0 ? (multiCardIpCount / uniqueIpCount) * 100 : 0;
+        const repeatReviewIpRate = uniqueIpCount > 0 ? (repeatReviewIpCount / uniqueIpCount) * 100 : 0;
+        const avgCardsPerIp = uniqueIpCount > 0 ? totalDistinctCardsSum / uniqueIpCount : 0;
+        const avgReviewsPerIp = uniqueIpCount > 0 ? ipTrackedReviews.length / uniqueIpCount : 0;
+
+        // Combined IP Activity (Reviews + Comments)
+        const activeIpMap = new Map<string, { distinctCards: Set<string>; reviewCount: number; commentCount: number }>();
+        ipTrackedReviews.forEach(r => {
+          const ip = r.ip!.trim();
+          if (!activeIpMap.has(ip)) {
+            activeIpMap.set(ip, { distinctCards: new Set<string>(), reviewCount: 0, commentCount: 0 });
+          }
+          const entry = activeIpMap.get(ip)!;
+          entry.reviewCount++;
+          entry.distinctCards.add(getCanonicalCardKey(r.cardId));
+        });
+
+        validComments.forEach(c => {
+          if (typeof c.ip === 'string' && c.ip.trim().length > 0 && c.cardId) {
+            const ip = c.ip.trim();
+            if (!activeIpMap.has(ip)) {
+              activeIpMap.set(ip, { distinctCards: new Set<string>(), reviewCount: 0, commentCount: 0 });
+            }
+            const entry = activeIpMap.get(ip)!;
+            entry.commentCount++;
+            entry.distinctCards.add(getCanonicalCardKey(c.cardId));
+          }
+        });
+
+        const totalUniqueActiveIps = activeIpMap.size;
+        const multiCardActiveIps = Array.from(activeIpMap.values()).filter(v => v.distinctCards.size >= 2).length;
+        const multiCardActiveRate = totalUniqueActiveIps > 0 ? (multiCardActiveIps / totalUniqueActiveIps) * 100 : 0;
+
+        const topContributors = Array.from(activeIpMap.entries())
+          .map(([ip, info]) => ({
+            ip,
+            distinctCardCount: info.distinctCards.size,
+            totalReviewCount: info.reviewCount,
+            totalCommentCount: info.commentCount
+          }))
+          .sort((a, b) => b.distinctCardCount - a.distinctCardCount || b.totalReviewCount - a.totalReviewCount || b.totalCommentCount - a.totalCommentCount)
+          .slice(0, 5);
+
+        const ipSegments = [
+          { label: '1개 카드 참여', count: seg1, pct: uniqueIpCount > 0 ? (seg1 / uniqueIpCount) * 100 : 0 },
+          { label: '2~3개 카드 참여', count: seg23, pct: uniqueIpCount > 0 ? (seg23 / uniqueIpCount) * 100 : 0 },
+          { label: '4~6개 카드 참여', count: seg46, pct: uniqueIpCount > 0 ? (seg46 / uniqueIpCount) * 100 : 0 },
+          { label: '7개+ 카드 참여', count: seg7plus, pct: uniqueIpCount > 0 ? (seg7plus / uniqueIpCount) * 100 : 0 }
+        ];
+
+        // --- SITE TRAFFIC, REFERRERS & VIRAL SPIKE (FROM stats COLLECTION) ---
+        let trafficStats = {
+          hasData: false,
+          trackedDays: 0,
+          totalPageViews: 0,
+          totalVisits: 0,
+          totalUniqueVisitors: 0,
+          medianDailyVisits: 0,
+          peakDailyVisits: 0,
+          peakTrafficDate: '',
+          viralSpikeMultiplier: 0,
+          mobilePct: 0,
+          desktopPct: 0,
+          referrers: [] as { label: string; count: number; pct: number }[]
+        };
+
+        try {
+          const statsSnap = await getDocs(collection(db, 'stats'));
+          if (!statsSnap.empty) {
+            let totalPageViews = 0;
+            let totalVisits = 0;
+            let totalUniqueVisitors = 0;
+            let mobileCount = 0;
+            let desktopCount = 0;
+            let peakDailyVisits = 0;
+            let peakTrafficDate = '';
+            const dailyVisitArray: number[] = [];
+            const refGroupMap = new Map<string, number>([
+              ['X (트위터)', 0],
+              ['직접 유입 / 링크', 0],
+              ['검색 (구글/네이버)', 0],
+              ['기타 유입', 0]
+            ]);
+
+            statsSnap.docs.forEach(d => {
+              const data = d.data() as any;
+              const pv = Number(data.pageViews || 0);
+              const v = Number(data.visits || data.uniqueVisitors || 0);
+              const uv = Number(data.uniqueVisitors || v || 0);
+              totalPageViews += pv;
+              totalVisits += v;
+              totalUniqueVisitors += uv;
+
+              if (uv > 0) dailyVisitArray.push(uv);
+              if (uv > peakDailyVisits) {
+                peakDailyVisits = uv;
+                peakTrafficDate = data.date || d.id;
+              }
+
+              if (data.devices) {
+                mobileCount += Number(data.devices.mobile || 0);
+                desktopCount += Number(data.devices.desktop || 0);
+              }
+
+              if (data.referrers) {
+                Object.entries(data.referrers).forEach(([rawHost, rawCount]) => {
+                  const host = rawHost.toLowerCase();
+                  const cnt = Number(rawCount || 0);
+                  if (host.includes('t_co') || host.includes('twitter') || host.includes('x_com')) {
+                    refGroupMap.set('X (트위터)', (refGroupMap.get('X (트위터)') || 0) + cnt);
+                  } else if (host === 'direct' || host.includes('vercel_app') || host.includes('run_app') || host.includes('localhost')) {
+                    refGroupMap.set('직접 유입 / 링크', (refGroupMap.get('직접 유입 / 링크') || 0) + cnt);
+                  } else if (host.includes('google') || host.includes('naver') || host.includes('daum') || host.includes('bing')) {
+                    refGroupMap.set('검색 (구글/네이버)', (refGroupMap.get('검색 (구글/네이버)') || 0) + cnt);
+                  } else {
+                    refGroupMap.set('기타 유입', (refGroupMap.get('기타 유입') || 0) + cnt);
+                  }
+                });
+              }
+            });
+
+            const sortedDaily = [...dailyVisitArray].sort((a, b) => a - b);
+            const mid = Math.floor(sortedDaily.length / 2);
+            const medianDailyVisits = sortedDaily.length > 0
+              ? (sortedDaily.length % 2 !== 0 ? sortedDaily[mid] : Math.round((sortedDaily[mid - 1] + sortedDaily[mid]) / 2))
+              : 0;
+            const viralSpikeMultiplier = medianDailyVisits > 0 ? peakDailyVisits / medianDailyVisits : 0;
+
+            const totalDeviceCount = mobileCount + desktopCount;
+            const totalRefCount = Array.from(refGroupMap.values()).reduce((s, c) => s + c, 0);
+            const referrers = Array.from(refGroupMap.entries())
+              .map(([label, count]) => ({
+                label,
+                count,
+                pct: totalRefCount > 0 ? (count / totalRefCount) * 100 : 0
+              }))
+              .filter(r => r.count > 0)
+              .sort((a, b) => b.count - a.count);
+
+            trafficStats = {
+              hasData: statsSnap.docs.length > 0 && totalPageViews > 0,
+              trackedDays: statsSnap.docs.length,
+              totalPageViews,
+              totalVisits,
+              totalUniqueVisitors,
+              medianDailyVisits,
+              peakDailyVisits,
+              peakTrafficDate,
+              viralSpikeMultiplier,
+              mobilePct: totalDeviceCount > 0 ? (mobileCount / totalDeviceCount) * 100 : 0,
+              desktopPct: totalDeviceCount > 0 ? (desktopCount / totalDeviceCount) * 100 : 0,
+              referrers
+            };
+          }
+        } catch (err) {
+          console.warn('Could not load stats collection:', err);
+        }
+
         setAdminStats({
           todayReviews,
           totalReviews,
@@ -1372,7 +1631,31 @@ export default function App() {
             weekendPct,
             weekdayPct,
             lengthSegments,
-            rarityStats
+            rarityStats,
+            activeCardsCount,
+            totalCardsCount,
+            cardCoveragePct,
+            reviewsWithCommentsCount,
+            discussionConversionRate,
+            avgLikesPerReview,
+            ipAnalytics: {
+              ipTrackedReviewsCount: ipTrackedReviews.length,
+              uniqueIpCount,
+              multiCardIpCount,
+              multiCardRepeatRate,
+              repeatReviewIpCount,
+              repeatReviewIpRate,
+              avgCardsPerIp,
+              avgReviewsPerIp,
+              maxCardsPerIp,
+              maxReviewsPerIp,
+              totalUniqueActiveIps,
+              multiCardActiveIps,
+              multiCardActiveRate,
+              segments: ipSegments,
+              topContributors
+            },
+            trafficStats
           }
         });
       };
@@ -4175,14 +4458,16 @@ export default function App() {
                         <button
                           onClick={() => {
                             const p = adminStats.portfolio;
+                            const ip = p.ipAnalytics;
+                            const tr = p.trafficStats;
                             const topChars = p.characterBreakdown.slice(0, 3).map(c => `${c.character}(${c.pct.toFixed(1)}%)`).join(', ');
-                            const text = `[러브앤딥스페이스 아카이브 커뮤니티 데이터 분석 & 성과 요약]
-1. 누적 상호작용(Total Engagements): 총 ${p.totalEngagements.toLocaleString()}건 달성 (감상평 ${adminStats.totalReviews}건, 댓글 ${p.totalComments}건, 공감 ${p.totalLikes}건 / 감상평 1건당 평균 반응 ${p.engagementMultiplier.toFixed(1)}회)
-2. 유저 리텐션 및 재기여율: ${p.repeatRate.toFixed(1)}% (고유 참여자 ${p.uniqueReviewers}명 중 ${p.repeatReviewers}명이 2회 이상 재방문 및 반복 작성, 1인당 평균 ${(p.uniqueReviewers > 0 ? (adminStats.totalReviews / p.uniqueReviewers).toFixed(1) : '0')}건 기여)
-3. 진성 유저 & 고관여 콘텐츠율: ${p.inDepthRatio.toFixed(1)}% 달성 (평균 글자 수 ${p.avgReviewLength}자, 장문(100자+) 비율 ${p.longReviewRatio.toFixed(1)}%, 최장 리뷰 ${p.maxReviewLength}자 기록, 사진 인증률 ${p.photoReviewRatio.toFixed(1)}%)
-4. 다차원 팬덤 만족도: 종합 ★ ${p.overallAvgRating.toFixed(2)} / 5.0 (스토리 ${p.avgStoryRating.toFixed(1)}점, 연출 ${p.avgDirectingRating.toFixed(1)}점, 긍정 평가율 ${p.positiveRate.toFixed(1)}%)
-5. 사용자 행동 패턴 분석: 최다 활동 피크 시간대 [${p.peakHourRange}], 주말 활동 비중 ${p.weekendPct.toFixed(1)}% (평일 ${p.weekdayPct.toFixed(1)}%), 최고 활동일 ${p.peakDay ? `${p.peakDay.date} (${p.peakDay.count}건)` : '집계 중'}
-6. 트래픽 활성화 캐릭터: ${topChars || '전체'}`;
+                            const text = `[러브앤딥스페이스 아카이브 — 마케팅/서비스 운영 성과 요약]
+1. 총 누적 상호작용(Total Engagements): ${p.totalEngagements.toLocaleString()}건 달성 (감상평 ${adminStats.totalReviews}건 · 댓글 ${p.totalComments}건 · 공감 ${p.totalLikes}건 / 감상평 1건당 평균 반응 ${p.engagementMultiplier.toFixed(1)}회)
+2. IP 기준 다중 카드 재작성률(리텐션): ${ip.multiCardRepeatRate.toFixed(1)}% (고유 IP ${ip.uniqueIpCount}개 중 ${ip.multiCardIpCount}개가 서로 다른 2개 이상 카드에 연속 참여 · IP당 평균 ${ip.avgCardsPerIp.toFixed(2)}종 카드 탐색, 최다 ${ip.maxCardsPerIp}종 기록)
+3. 아카이브 콘텐츠 활성화율(커버리지): ${p.cardCoveragePct.toFixed(1)}% (전체 카드 ${p.totalCardsCount}종 중 ${p.activeCardsCount}종에서 자발적 리뷰 생성)
+4. 고관여 UGC & 2차 대화 전환율: 정성 리뷰 비율 ${p.inDepthRatio.toFixed(1)}% (평균 ${p.avgReviewLength}자, 장문 100자+ ${p.longReviewRatio.toFixed(1)}%) · 스레드(댓글) 대화 전환율 ${p.discussionConversionRate.toFixed(1)}%
+5. 트래픽 및 바이럴 탄력성: ${tr.hasData ? `누적 페이지뷰 ${tr.totalPageViews.toLocaleString()}회 · 평시(중앙값 ${tr.medianDailyVisits}명) 대비 바이럴 피크 시 최대 ${tr.viralSpikeMultiplier.toFixed(1)}배(${tr.peakDailyVisits}명) 유입` : `최고 활동 피크일 ${p.peakDay ? `${p.peakDay.date} (${p.peakDay.count}건)` : '집계 중'}`}
+6. 주요 참여 캐릭터 분포: ${topChars || '전체'}`;
 
                             navigator.clipboard.writeText(text);
                             setCopiedPortfolioSummary(true);
@@ -4198,13 +4483,13 @@ export default function App() {
                           ) : (
                             <>
                               <Copy className="w-4 h-4 text-indigo-600" />
-                              <span>포폴용 성과 문구 복사</span>
+                              <span>마케팅 포폴용 성과 문구 복사</span>
                             </>
                           )}
                         </button>
                       </div>
 
-                      {/* 4 Cards (Clean White Base) */}
+                      {/* 4 Marketing & Service KPI Cards (Clean White Base) */}
                       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                         {/* 1. Total Engagements */}
                         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-amber-200/80 hover:border-amber-300 transition-all shadow-xs flex flex-col justify-between">
@@ -4225,38 +4510,38 @@ export default function App() {
                           </div>
                           <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-1 text-[11px] text-amber-700 font-bold">
                             <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-500" />
-                            <span>1건당 반응 {adminStats.portfolio.engagementMultiplier.toFixed(1)}회 (인터랙션 승수)</span>
+                            <span>리뷰 1건당 평균 반응 {adminStats.portfolio.engagementMultiplier.toFixed(1)}회</span>
                           </div>
                         </div>
 
-                        {/* 2. User Retention / Repeat Rate */}
+                        {/* 2. IP-Based Cross-Card Repeat Rate */}
                         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-emerald-200/80 hover:border-emerald-300 transition-all shadow-xs flex flex-col justify-between">
                           <div>
                             <div className="flex items-center justify-between mb-2">
-                              <span className="text-xs font-bold text-gray-500">유저 재방문 참여율</span>
+                              <span className="text-xs font-bold text-gray-500">IP 다중 카드 재작성률</span>
                               <div className="w-7 h-7 rounded-lg bg-emerald-50 flex items-center justify-center text-emerald-600">
-                                <Users className="w-4 h-4" />
+                                <Repeat className="w-4 h-4" />
                               </div>
                             </div>
                             <p className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
-                              {adminStats.portfolio.repeatRate.toFixed(1)}
+                              {adminStats.portfolio.ipAnalytics.multiCardRepeatRate.toFixed(1)}
                               <span className="text-sm font-bold text-emerald-600 ml-1">%</span>
                             </p>
                             <p className="text-[11px] text-gray-500 mt-1 truncate">
-                              {adminStats.portfolio.uniqueReviewers}명 중 {adminStats.portfolio.repeatReviewers}명 다회 작성
+                              고유 IP {adminStats.portfolio.ipAnalytics.uniqueIpCount}개 중 {adminStats.portfolio.ipAnalytics.multiCardIpCount}개 다중 카드 참여
                             </p>
                           </div>
                           <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-1 text-[11px] text-emerald-700 font-bold">
                             <TrendingUp className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                            <span>1인당 평균 {(adminStats.portfolio.uniqueReviewers > 0 ? (adminStats.totalReviews / adminStats.portfolio.uniqueReviewers).toFixed(1) : '0')}건 기여 (유저 락인)</span>
+                            <span>IP당 평균 {adminStats.portfolio.ipAnalytics.avgCardsPerIp.toFixed(2)}종 카드 탐색</span>
                           </div>
                         </div>
 
-                        {/* 3. High Engagement / Quality Content */}
+                        {/* 3. High Engagement UGC & Thread Discussion Rate */}
                         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-sky-200/80 hover:border-sky-300 transition-all shadow-xs flex flex-col justify-between">
                           <div>
                             <div className="flex items-center justify-between mb-2">
-                              <span className="text-xs font-bold text-gray-500">고관여 정성 콘텐츠율</span>
+                              <span className="text-xs font-bold text-gray-500">고관여 UGC & 대화 전환</span>
                               <div className="w-7 h-7 rounded-lg bg-sky-50 flex items-center justify-center text-sky-600">
                                 <Award className="w-4 h-4" />
                               </div>
@@ -4266,39 +4551,257 @@ export default function App() {
                               <span className="text-sm font-bold text-sky-600 ml-1">%</span>
                             </p>
                             <p className="text-[11px] text-gray-500 mt-1 truncate">
-                              평균 {adminStats.portfolio.avgReviewLength}자 · 사진인증 {adminStats.portfolio.photoReviewRatio.toFixed(1)}%
+                              평균 {adminStats.portfolio.avgReviewLength}자 · 장문(100자+) {adminStats.portfolio.longReviewRatio.toFixed(1)}%
                             </p>
                           </div>
                           <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-1 text-[11px] text-sky-700 font-bold">
-                            <FileText className="w-3.5 h-3.5 shrink-0 text-sky-600" />
-                            <span>장문(100자+) 비율 {adminStats.portfolio.longReviewRatio.toFixed(1)}% (진성 유저)</span>
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0 text-sky-600" />
+                            <span>스레드(댓글) 대화 전환율 {adminStats.portfolio.discussionConversionRate.toFixed(1)}%</span>
                           </div>
                         </div>
 
-                        {/* 4. Satisfaction / Rating */}
+                        {/* 4. Archive Card Coverage & Viral Traffic */}
                         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-purple-200/80 hover:border-purple-300 transition-all shadow-xs flex flex-col justify-between">
                           <div>
                             <div className="flex items-center justify-between mb-2">
-                              <span className="text-xs font-bold text-gray-500">종합 팬덤 만족도</span>
+                              <span className="text-xs font-bold text-gray-500">카드 활성화 커버리지</span>
                               <div className="w-7 h-7 rounded-lg bg-purple-50 flex items-center justify-center text-purple-600">
-                                <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+                                <Layers className="w-4 h-4" />
                               </div>
                             </div>
                             <p className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
-                              {adminStats.portfolio.overallAvgRating.toFixed(2)}
-                              <span className="text-sm font-bold text-purple-600 ml-1">/ 5.0</span>
+                              {adminStats.portfolio.cardCoveragePct.toFixed(1)}
+                              <span className="text-sm font-bold text-purple-600 ml-1">%</span>
                             </p>
                             <p className="text-[11px] text-gray-500 mt-1 truncate">
-                              긍정 평가(4~5점) {adminStats.portfolio.positiveRate.toFixed(1)}%
+                              전체 {adminStats.portfolio.totalCardsCount}종 카드 중 {adminStats.portfolio.activeCardsCount}종 리뷰 보유
                             </p>
                           </div>
                           <div className="mt-3 pt-2.5 border-t border-gray-100 flex items-center gap-1 text-[11px] text-purple-700 font-bold">
-                            <Heart className="w-3.5 h-3.5 shrink-0 text-rose-500 fill-rose-400" />
-                            <span>스토리 {adminStats.portfolio.avgStoryRating.toFixed(1)}점 · 연출 {adminStats.portfolio.avgDirectingRating.toFixed(1)}점</span>
+                            <Share2 className="w-3.5 h-3.5 shrink-0 text-purple-500" />
+                            <span>
+                              {adminStats.portfolio.trafficStats.hasData && adminStats.portfolio.trafficStats.viralSpikeMultiplier > 0
+                                ? `바이럴 시 평시 대비 ${adminStats.portfolio.trafficStats.viralSpikeMultiplier.toFixed(1)}배 유입`
+                                : `유저 1명당 평균 ${adminStats.portfolio.ipAnalytics.avgReviewsPerIp.toFixed(2)}건 작성`}
+                            </span>
                           </div>
                         </div>
                       </div>
                     </div>
+
+                    {/* --- [신규] 동일 IP 기반 다중 카드 재작성 & 리텐션 분석 --- */}
+                    <div className="p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-xs space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <Shield className="w-5 h-5 text-emerald-600" />
+                            <h3 className="text-base font-bold text-gray-900">동일 IP 기반 다중 카드 재작성 & 탐색 깊이 분석</h3>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200">
+                              IP 리텐션 검증
+                            </span>
+                          </div>
+                          <p className="text-xs text-gray-500 mt-1">
+                            브라우저 쿠키(visitorId)가 아닌 실제 수집된 IP를 기준으로 동일 유저가 여러 카드에 걸쳐 몇 번이나 재참여했는지 분석합니다.
+                          </p>
+                        </div>
+
+                        <button
+                          onClick={() => setMaskPortfolioIp(prev => !prev)}
+                          className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 border border-gray-200 text-xs font-bold text-gray-600 cursor-pointer self-start sm:self-auto"
+                        >
+                          {maskPortfolioIp ? <EyeOff className="w-3.5 h-3.5 text-gray-500" /> : <Eye className="w-3.5 h-3.5 text-indigo-600" />}
+                          <span>{maskPortfolioIp ? 'IP 가리기 ON (포폴 캡처용)' : '전체 IP 표시 중'}</span>
+                        </button>
+                      </div>
+
+                      {/* IP Summary Metrics Grid */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
+                          <p className="text-[11px] font-bold text-gray-400">IP 추적 가능 감상평 / 고유 IP</p>
+                          <p className="text-xl font-black text-gray-900 mt-1">
+                            {adminStats.portfolio.ipAnalytics.ipTrackedReviewsCount}건
+                            <span className="text-xs font-bold text-indigo-600 ml-1.5">({adminStats.portfolio.ipAnalytics.uniqueIpCount}명)</span>
+                          </p>
+                        </div>
+                        <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100">
+                          <p className="text-[11px] font-bold text-emerald-700">2개 이상 다른 카드 작성 IP</p>
+                          <p className="text-xl font-black text-emerald-900 mt-1">
+                            {adminStats.portfolio.ipAnalytics.multiCardIpCount}명
+                            <span className="text-xs font-bold text-emerald-700 ml-1.5">({adminStats.portfolio.ipAnalytics.multiCardRepeatRate.toFixed(1)}%)</span>
+                          </p>
+                        </div>
+                        <div className="p-4 rounded-2xl bg-blue-50/60 border border-blue-100">
+                          <p className="text-[11px] font-bold text-blue-700">총 2건 이상 재작성 IP (동일카드 포함)</p>
+                          <p className="text-xl font-black text-blue-900 mt-1">
+                            {adminStats.portfolio.ipAnalytics.repeatReviewIpCount}명
+                            <span className="text-xs font-bold text-blue-700 ml-1.5">({adminStats.portfolio.ipAnalytics.repeatReviewIpRate.toFixed(1)}%)</span>
+                          </p>
+                        </div>
+                        <div className="p-4 rounded-2xl bg-purple-50/60 border border-purple-100">
+                          <p className="text-[11px] font-bold text-purple-700">댓글 포함 통합 다중 카드 IP 비율</p>
+                          <p className="text-xl font-black text-purple-900 mt-1">
+                            {adminStats.portfolio.ipAnalytics.multiCardActiveRate.toFixed(1)}%
+                            <span className="text-xs font-bold text-purple-700 ml-1.5">({adminStats.portfolio.ipAnalytics.multiCardActiveIps}/{adminStats.portfolio.ipAnalytics.totalUniqueActiveIps}명)</span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        {/* IP당 참여 카드 수 세그먼트 분포 */}
+                        <div className="p-5 rounded-2xl bg-gray-50/70 border border-gray-100 space-y-3.5">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold text-gray-800">동일 IP당 작성한 서로 다른 카드 수 분포</h4>
+                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-100">
+                              최대 {adminStats.portfolio.ipAnalytics.maxCardsPerIp}개 카드 참여
+                            </span>
+                          </div>
+                          <div className="space-y-2.5">
+                            {adminStats.portfolio.ipAnalytics.segments.map((seg, i) => (
+                              <div key={i} className="space-y-1 text-xs">
+                                <div className="flex justify-between font-medium text-gray-700">
+                                  <span>{seg.label}</span>
+                                  <span className="font-bold text-gray-900">{seg.count} IP ({seg.pct.toFixed(1)}%)</span>
+                                </div>
+                                <div className="w-full h-2 rounded-full bg-gray-200/70 overflow-hidden">
+                                  <div
+                                    className={cn(
+                                      "h-full rounded-full transition-all duration-500",
+                                      i === 0 ? "bg-gray-400" : i === 1 ? "bg-sky-500" : i === 2 ? "bg-indigo-500" : "bg-emerald-500"
+                                    )}
+                                    style={{ width: `${seg.pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* 다중 카드 최다 기여 IP Top 5 */}
+                        <div className="p-5 rounded-2xl bg-gray-50/70 border border-gray-100 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold text-gray-800">다중 카드 최다 참여 IP TOP 5 (리뷰+댓글 통합)</h4>
+                            <span className="text-[11px] text-gray-400">리텐션 핵심 유저군</span>
+                          </div>
+                          {adminStats.portfolio.ipAnalytics.topContributors.length > 0 ? (
+                            <div className="space-y-2">
+                              {adminStats.portfolio.ipAnalytics.topContributors.map((item, idx) => {
+                                const displayIp = maskPortfolioIp
+                                  ? item.ip.split('.').map((part, pIdx) => (pIdx >= 2 ? '***' : part)).join('.')
+                                  : item.ip;
+                                return (
+                                  <div key={idx} className="flex items-center justify-between bg-white px-3.5 py-2.5 rounded-xl border border-gray-100 text-xs">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <span className={cn(
+                                        "w-5 h-5 rounded-full flex items-center justify-center font-black text-[10px] shrink-0",
+                                        idx === 0 ? "bg-amber-100 text-amber-700" : "bg-gray-100 text-gray-600"
+                                      )}>
+                                        {idx + 1}
+                                      </span>
+                                      <span className="font-mono font-bold text-gray-800 truncate">{displayIp}</span>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-bold border border-emerald-100">
+                                        {item.distinctCardCount}종 카드
+                                      </span>
+                                      <span className="text-gray-500 font-medium">
+                                        리뷰 {item.totalReviewCount} · 댓글 {item.totalCommentCount}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-gray-400 py-6 text-center">IP 기록 데이터가 아직 충분하지 않습니다.</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-gray-500 leading-relaxed">
+                        💡 마케팅 포폴 해석 팁: 트위터 바이럴로 일회성 방문자가 몰리는 구조임에도, 전체 작성 IP의 <strong>{adminStats.portfolio.ipAnalytics.multiCardRepeatRate.toFixed(1)}%</strong>가 서로 다른 2종 이상의 카드 페이지까지 이동해 연속 작성했다는 점은 <strong>'정보 구조 설계가 유입 유저의 다중 탐색과 재참여를 끌어냈다'</strong>는 강력한 증거가 됩니다.
+                      </p>
+                    </div>
+
+                    {/* --- [신규] 유입 채널 & 바이럴 스파이크 탄력성 분석 (Marketing Funnel) --- */}
+                    {adminStats.portfolio.trafficStats.hasData && (
+                      <div className="p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-xs space-y-5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <Globe className="w-5 h-5 text-indigo-600" />
+                              <h3 className="text-base font-bold text-gray-900">유입 채널 & 바이럴 스파이크 탄력성 (사이트 자체 트래픽)</h3>
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold border border-indigo-200">
+                                최근 {adminStats.portfolio.trafficStats.trackedDays}일 집계
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-500 mt-1">
+                              평시 트래픽과 트위터 바이럴 시 스파이크 규모, 유입 경로, 기기 환경을 마케팅 퍼널 관점으로 요약합니다.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                          <div className="p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100">
+                            <p className="text-[11px] font-bold text-indigo-600">누적 페이지뷰 (PV)</p>
+                            <p className="text-xl font-black text-indigo-950 mt-1">
+                              {adminStats.portfolio.trafficStats.totalPageViews.toLocaleString()}회
+                            </p>
+                            <p className="text-[11px] text-indigo-700/80 mt-0.5">
+                              방문 세션 {adminStats.portfolio.trafficStats.totalVisits.toLocaleString()}회
+                            </p>
+                          </div>
+                          <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-100">
+                            <p className="text-[11px] font-bold text-amber-700">평시 일 방문(중앙값) vs 피크</p>
+                            <p className="text-xl font-black text-amber-950 mt-1">
+                              {adminStats.portfolio.trafficStats.medianDailyVisits}명 → {adminStats.portfolio.trafficStats.peakDailyVisits}명
+                            </p>
+                            <p className="text-[11px] text-amber-700 mt-0.5 font-bold">
+                              바이럴 시 평시 대비 {adminStats.portfolio.trafficStats.viralSpikeMultiplier.toFixed(1)}배 폭증
+                            </p>
+                          </div>
+                          <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-100">
+                            <p className="text-[11px] font-bold text-sky-700">접속 디바이스 비중</p>
+                            <p className="text-xl font-black text-sky-950 mt-1">
+                              모바일 {adminStats.portfolio.trafficStats.mobilePct.toFixed(1)}%
+                            </p>
+                            <p className="text-[11px] text-sky-700 mt-0.5">
+                              PC 데스크톱 {adminStats.portfolio.trafficStats.desktopPct.toFixed(1)}%
+                            </p>
+                          </div>
+                          <div className="p-4 rounded-2xl bg-gray-50 border border-gray-100">
+                            <p className="text-[11px] font-bold text-gray-500">최고 트래픽 기록일</p>
+                            <p className="text-xl font-black text-gray-900 mt-1">
+                              {adminStats.portfolio.trafficStats.peakTrafficDate || '-'}
+                            </p>
+                            <p className="text-[11px] text-gray-500 mt-0.5">
+                              일 순방문자 {adminStats.portfolio.trafficStats.peakDailyVisits}명
+                            </p>
+                          </div>
+                        </div>
+
+                        {adminStats.portfolio.trafficStats.referrers.length > 0 && (
+                          <div className="p-5 rounded-2xl bg-gray-50/70 border border-gray-100 space-y-3">
+                            <h4 className="text-xs font-bold text-gray-800">주요 유입 채널 분포 (Referrer)</h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              {adminStats.portfolio.trafficStats.referrers.map((ref, idx) => (
+                                <div key={idx} className="space-y-1 text-xs">
+                                  <div className="flex justify-between font-medium text-gray-700">
+                                    <span>{ref.label}</span>
+                                    <span className="font-bold text-gray-900">{ref.count.toLocaleString()}건 ({ref.pct.toFixed(1)}%)</span>
+                                  </div>
+                                  <div className="w-full h-2 rounded-full bg-gray-200/70 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-indigo-500"
+                                      style={{ width: `${ref.pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* --- 일별 활동량 추이 그래프 (Activity Growth Timeline) --- */}
                     <div className="p-6 sm:p-7 rounded-3xl bg-white border border-gray-200 shadow-xs space-y-5">
